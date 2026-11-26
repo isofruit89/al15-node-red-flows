@@ -1,0 +1,836 @@
+[
+    {
+        "id": "f272cbec818848b8",
+        "type": "tab",
+        "label": "Process Data with EIP to MQTT",
+        "disabled": false,
+        "info": "EIP-Prozessdaten (bei Wertänderung) -> Batching -> MQTT.\n\nBereinigt: keine Status-Flut mehr, echtes Batching (MAX_VALUES/MAX_AGE in \"Init Edge Config\"),\nHeartbeat bei unverändertem Wert, MQTT ohne retain.",
+        "env": []
+    },
+    {
+        "id": "793a559fb2b787c4",
+        "type": "inject",
+        "z": "f272cbec818848b8",
+        "name": "Init (einmalig)",
+        "props": [],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "x": 150,
+        "y": 40,
+        "wires": [
+            [
+                "9a355a98b26b541e"
+            ]
+        ]
+    },
+    {
+        "id": "9a355a98b26b541e",
+        "type": "function",
+        "z": "f272cbec818848b8",
+        "name": "Init Edge Config",
+        "func": "global.set(\"EDGE_CONFIG\", {\n    MAX_VALUES: 20,          // Batch senden nach n Werten je Identifier\n    MAX_AGE: 1000,           // ... oder spätestens nach n ms (auch als Heartbeat bei unverändertem Wert)\n    DEVICE_ID: \"AL1590-01\",\n    TOPIC: \"EIPtoMQTT\",\n});\n\nnode.status({fill:\"green\",shape:\"dot\",text:\"Config geladen\"});\nreturn null;",
+        "outputs": 1,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 360,
+        "y": 40,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "bf6b18788b78983a",
+        "type": "eip-io in",
+        "z": "f272cbec818848b8",
+        "name": "Port 1 Druck",
+        "conn": "cdc1be7e8e960f3b",
+        "byteOffset": "190",
+        "bitOffset": "0",
+        "bitSize": "16",
+        "updateRate": "50",
+        "bigEndian": false,
+        "dataType": "Int16",
+        "decimals": "0",
+        "x": 150,
+        "y": 140,
+        "wires": [
+            [
+                "281d6e812ba7e77f",
+                "a1c0e3d5f7b90001"
+            ]
+        ]
+    },
+    {
+        "id": "281d6e812ba7e77f",
+        "type": "debug",
+        "z": "f272cbec818848b8",
+        "name": "msg",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 380,
+        "y": 100,
+        "wires": []
+    },
+    {
+        "id": "a1c0e3d5f7b90001",
+        "type": "change",
+        "z": "f272cbec818848b8",
+        "name": "Port 1: pressure [bar]",
+        "rules": [
+            {
+                "t": "set",
+                "p": "topic",
+                "pt": "msg",
+                "to": "port1",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "psid",
+                "pt": "msg",
+                "to": "pressure",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "unit",
+                "pt": "msg",
+                "to": "bar",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "displayname",
+                "pt": "msg",
+                "to": "",
+                "tot": "str"
+            }
+        ],
+        "action": "",
+        "property": "",
+        "from": "",
+        "to": "",
+        "reg": false,
+        "x": 400,
+        "y": 140,
+        "wires": [
+            [
+                "4c4a82c5b24f1bcf"
+            ]
+        ]
+    },
+    {
+        "id": "4c4a82c5b24f1bcf",
+        "type": "function",
+        "z": "f272cbec818848b8",
+        "name": "Prepare Sensor Data",
+        "func": "// Ein Wert von eip-io in (msg.payload) + Metadaten aus dem Change-Node davor\n// (msg.topic = sensorId, msg.psid, msg.unit, msg.displayname)\nconst config = global.get(\"EDGE_CONFIG\");\nif (!config) return null;                    // Config noch nicht geladen\n\nconst psid = msg.psid || \"value\";\nmsg.payload = {\n    deviceId: config.DEVICE_ID,\n    sensorId: msg.topic || \"unknown\",\n    timestamp: Date.now(),\n    values: { [psid]: msg.payload },\n    units: { [psid]: msg.unit || \"\" },\n    displaynames: { [psid]: msg.displayname || \"\" }\n};\nreturn msg;",
+        "outputs": 1,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 640,
+        "y": 140,
+        "wires": [
+            [
+                "ba847074cf848c16",
+                "de77fc20bdac6d84"
+            ]
+        ]
+    },
+    {
+        "id": "de77fc20bdac6d84",
+        "type": "function",
+        "z": "f272cbec818848b8",
+        "name": "Generate Sensor Metadata",
+        "func": "let config = global.get(\"EDGE_CONFIG\");\nif (!config) return null;\n\nconst DEVICE_ID = config.DEVICE_ID;\nconst TOPIC = config.TOPIC;\n\nlet sensors = flow.get(\"sensorMeta\") || {};\n\nlet entry = msg.payload;\nlet now = Date.now();\n\nfor (let key in entry.values) {\n\n    let identifier = entry.sensorId + \".\" + key;\n\n    sensors[identifier] = {\n        topic: DEVICE_ID + \"/\" + TOPIC,\n        datatype: typeof entry.values[key] === \"number\" ? \"Number\" : \"String\",\n        identifier: identifier,\n        unit: entry.units[key] || \"\",\n        displayname: entry.displaynames[key] || \"\",\n        lastSeen: now\n    };\n\n}\n\nflow.set(\"sensorMeta\", sensors);\n\nreturn null;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 900,
+        "y": 100,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "a1c0e3d5f7b90002",
+        "type": "inject",
+        "z": "f272cbec818848b8",
+        "name": "Flush-Takt 1 s",
+        "props": [
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "1",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1",
+        "topic": "_flush",
+        "x": 660,
+        "y": 220,
+        "wires": [
+            [
+                "ba847074cf848c16"
+            ]
+        ]
+    },
+    {
+        "id": "ba847074cf848c16",
+        "type": "function",
+        "z": "f272cbec818848b8",
+        "name": "Batch Engine",
+        "func": "// Sammelt Werte je Identifier und sendet sie gebündelt:\n//  - nach MAX_VALUES Werten oder\n//  - spätestens MAX_AGE ms nach dem ersten Wert (geprüft vom \"Flush-Takt\")\n//  - Heartbeat: Ändert sich ein Wert nicht (eip-io in sendet nur bei Änderung),\n//    wird nach MAX_AGE der letzte bekannte Wert erneut gesendet.\n// Ausgabeformat wie bisher: { identifier, unit, values: [{timestamp, value}] }\nconst config = global.get(\"EDGE_CONFIG\");\nif (!config) return null;\n\nconst buf  = context.get(\"buf\")  || {};   // offene Batches\nconst last = context.get(\"last\") || {};   // letzter Wert + Sendezeit je Identifier\nconst now = Date.now();\nconst out = [];\n\nfunction flush(id) {\n    out.push({\n        topic: config.DEVICE_ID + \"/\" + config.TOPIC,\n        payload: { identifier: id, unit: buf[id].unit, values: buf[id].values }\n    });\n    last[id].sent = now;\n    delete buf[id];\n}\n\nif (msg.topic === \"_flush\") {\n    for (const id of Object.keys(last)) {\n        if (buf[id]) {\n            if (now - buf[id].firstTimestamp >= config.MAX_AGE) flush(id);\n        } else if (now - last[id].sent >= config.MAX_AGE) {\n            buf[id] = { unit: last[id].unit, firstTimestamp: now,\n                        values: [{ timestamp: now, value: last[id].value }] };\n            flush(id);\n        }\n    }\n} else {\n    const e = msg.payload;\n    for (const key in e.values) {\n        const id = e.sensorId + \".\" + key;\n        const unit = (e.units && e.units[key]) || \"\";\n        if (!buf[id]) buf[id] = { unit: unit, firstTimestamp: now, values: [] };\n        buf[id].values.push({ timestamp: e.timestamp, value: e.values[key] });\n        last[id] = { value: e.values[key], unit: unit, sent: last[id] ? last[id].sent : now };\n        if (buf[id].values.length >= config.MAX_VALUES) flush(id);\n    }\n}\n\ncontext.set(\"buf\", buf);\ncontext.set(\"last\", last);\n\n// Status höchstens alle 10 s\nif (msg.topic === \"_flush\" && now - (context.get(\"statusT\") || 0) >= 10000) {\n    context.set(\"statusT\", now);\n    node.status({ fill: \"green\", shape: \"dot\",\n        text: Object.keys(last).length + \" Sensor(en), letzter Batch \" + new Date(now).toLocaleTimeString() });\n}\nreturn out.length ? [out] : null;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 900,
+        "y": 160,
+        "wires": [
+            [
+                "2fac5b64bdee4ffb"
+            ]
+        ]
+    },
+    {
+        "id": "2fac5b64bdee4ffb",
+        "type": "mqtt out",
+        "z": "f272cbec818848b8",
+        "name": "MQTT Telemetry Out",
+        "topic": "",
+        "qos": "1",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_broker_1",
+        "x": 1130,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "mqtt_broker_1",
+        "type": "mqtt-broker",
+        "name": "local Broker",
+        "broker": "192.168.2.186",
+        "port": "1883",
+        "clientid": "",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": "4",
+        "keepalive": "60",
+        "cleansession": true,
+        "autoUnsubscribe": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthPayload": "",
+        "birthMsg": {},
+        "closeTopic": "",
+        "closePayload": "",
+        "closeMsg": {},
+        "willTopic": "",
+        "willQos": "0",
+        "willPayload": "",
+        "willMsg": {},
+        "userProps": "",
+        "sessionExpiry": "60"
+    },
+    {
+        "id": "cdc1be7e8e960f3b",
+        "type": "eip-io connection",
+        "name": "Scanner",
+        "scanner": "b5c5bba30ab09e96",
+        "ipaddress": "192.168.2.75",
+        "rpi": "10",
+        "assconfig": "199",
+        "sizeconfig": "106",
+        "assinput": "101",
+        "sizeinput": "450",
+        "assoutput": "151",
+        "sizeoutput": "302",
+        "edsfile": "$ EZ-EDS Version 3.36.1.20241010 Generated Electronic Data Sheet\r\n\r\n$ *************************************************************************************************\r\n$  \r\n$ File:   ifm_AL1590.eds\r\n$  \r\n$ Author: ifm electronic, Essen, Germany\r\n$  \r\n$ Date:   12.02.24\r\n$  \r\n$ *************************************************************************************************\r\n$  \r\n$ ATTENTION:\r\n$  \r\n$  Changes in this file can cause configuration or communication problems.\r\n$  \r\n$ *************************************************************************************************\r\n$  \r\n$ Changes:\r\n$  \r\n$  Version  Date       Name      Description\r\n$ -------------------------------------------------------------------------------------------------\r\n$  \r\n$  1.0      12.02.24   ifm       Initial version\r\n$  1.1      06.02.25  demonimo   Update Connection parameter and name\r\n$  1.2      09.11.25  demonimo   Change the default value of Fail Safe DO Mode I/Q UA to Old Value\r\n$  ************************************************************************************************\r\n\r\n[File]\r\n        DescText = \"EDS file for ifm AL1590 Ethernet/IP Adapter\";\r\n        CreateDate = 02-12-2024;\r\n        CreateTime = 14:00:27;\r\n        ModDate = 09-11-2025;\r\n        ModTime = 17:59:52;\r\n        Revision = 1.2;\r\n        HomeURL = \"www.ifm.com\";\r\n\r\n[Device]\r\n        VendCode = 322;\r\n        VendName = \"ifm electronic\";\r\n        ProdType = 12;\r\n        ProdTypeStr = \"Communications Adapter\";\r\n        ProdCode = 1590;\r\n        MajRev = 1;\r\n        MinRev = 1;\r\n        ProdName = \"IO-LINK MASTER SOL MP 8P IP67\";\r\n        Catalog = \"AL1590\";\r\n        Icon = \"ifm_AL1590.ico\";\r\n\r\n[Device Classification]\r\n        Class1 = EtherNetIP;\r\n\r\n[Params]\r\n        Param1 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"Assembly 100 Input Size\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,276,276,              $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                0;                      $ decimal places\r\n        Param2 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"Assembly 150 Output Size\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,258,258,              $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                0;                      $ decimal places\r\n        Param3 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0010,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"Input Data\",           $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,65535,0,              $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                0;                      $ decimal places\r\n        Param4 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"Output Data\",          $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,65535,0,              $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                0;                      $ decimal places\r\n        Param5 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"Reserved\",             $ name\r\n                \"\",                     $ units\r\n                \"Reserved - 1Byte\",     $ help string\r\n                0,0,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param12 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"Assembly 101 Input Size\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,450,450,              $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                0;                      $ decimal places\r\n        Param13 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"Assembly 151 Output Size\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,302,302,              $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                0;                      $ decimal places\r\n        Param19 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"RPI\",                  $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                1000,1000000,10000,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param20 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"Configuration Assembly Size\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                106,106,106,            $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                0;                      $ decimal places\r\n        Param28 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"Port Process Data Swap\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,1,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum28 =\r\n                0,\"Disabled\",\r\n                1,\"Enabled\";\r\n        Param29 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"Port Process Data Size\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,4,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum29 =\r\n                0,\"2 Bytes\",\r\n                1,\"4 Bytes\",\r\n                2,\"8 Bytes\",\r\n                3,\"16 Bytes\",\r\n                4,\"32 Bytes\";\r\n        Param30 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Port Mode\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,3,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum30 =\r\n                0,\"Disabled\",\r\n                1,\"Digital Input (C/Q)\",\r\n                2,\"Digital Output (C/Q)\",\r\n                3,\"IO-Link (C/Q)\";\r\n        Param31 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Port Cycle Time\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,7,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum31 =\r\n                0,\"As fast as possible\",\r\n                1,\"2 ms\",\r\n                2,\"4 ms\",\r\n                3,\"8 ms\",\r\n                4,\"16 ms\",\r\n                5,\"32 ms\",\r\n                6,\"64 ms\",\r\n                7,\"128 ms\";\r\n        Param33 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Validation / Data Storage\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum33 =\r\n                0,\"No Device check and clear\",\r\n                1,\"Type compatible V1.0 Device\",\r\n                2,\"Type compatible V1.1 Device\",\r\n                3,\"Type compatible V1.1 Device with Backup + Restore\",\r\n                4,\"Type compatible V1.1 Device with Restore\";\r\n        Param34 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Vendor ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x00,0x7FFF,0x00,       $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param35 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Device ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x0,0x00FFFFFF,0x0,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param36 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Fail Safe Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum36 =\r\n                0,\"No Fail Safe\",\r\n                1,\"Fail Safe Reset Value\",\r\n                2,\"Fail Safe Old Value\",\r\n                3,\"Fail Safe with Pattern\";\r\n        Param37 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Fail Safe DO Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum37 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param38 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Mode I/Q UA\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum38 =\r\n                0,\"Off (IO-Link Type A Supply)\",\r\n                1,\"On (IO-Link Type B Supply)\",\r\n                2,\"Digital Output\";\r\n        Param39 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X1 (B-Port) - Fail Safe DO Mode I/Q UA\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum39 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param130 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Port Mode\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,3,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum130 =\r\n                0,\"Disabled\",\r\n                1,\"Digital Input (C/Q)\",\r\n                2,\"Digital Output (C/Q)\",\r\n                3,\"IO-Link (C/Q)\";\r\n        Param131 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Port Cycle Time\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,7,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum131 =\r\n                0,\"As fast as possible\",\r\n                1,\"2 ms\",\r\n                2,\"4 ms\",\r\n                3,\"8 ms\",\r\n                4,\"16 ms\",\r\n                5,\"32 ms\",\r\n                6,\"64 ms\",\r\n                7,\"128 ms\";\r\n        Param133 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Validation / Data Storage\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum133 =\r\n                0,\"No Device check and clear\",\r\n                1,\"Type compatible V1.0 Device\",\r\n                2,\"Type compatible V1.1 Device\",\r\n                3,\"Type compatible V1.1 Device with Backup + Restore\",\r\n                4,\"Type compatible V1.1 Device with Restore\";\r\n        Param134 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Vendor ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x00,0x7FFF,0x00,       $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param135 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Device ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x0,0x00FFFFFF,0x0,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param136 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Fail Safe Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum136 =\r\n                0,\"No Fail Safe\",\r\n                1,\"Fail Safe Reset Value\",\r\n                2,\"Fail Safe Old Value\",\r\n                3,\"Fail Safe with Pattern\";\r\n        Param137 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Fail Safe DO Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum137 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param138 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Mode I/Q UA\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum138 =\r\n                0,\"Off (IO-Link Type A Supply)\",\r\n                1,\"On (IO-Link Type B Supply)\",\r\n                2,\"Digital Output\";\r\n        Param139 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X2 (B-Port) - Fail Safe DO Mode I/Q UA\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum139 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param230 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Port Mode\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,3,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum230 =\r\n                0,\"Disabled\",\r\n                1,\"Digital Input (C/Q)\",\r\n                2,\"Digital Output (C/Q)\",\r\n                3,\"IO-Link (C/Q)\";\r\n        Param231 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Port Cycle Time\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,7,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum231 =\r\n                0,\"As fast as possible\",\r\n                1,\"2 ms\",\r\n                2,\"4 ms\",\r\n                3,\"8 ms\",\r\n                4,\"16 ms\",\r\n                5,\"32 ms\",\r\n                6,\"64 ms\",\r\n                7,\"128 ms\";\r\n        Param233 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Validation / Data Storage\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum233 =\r\n                0,\"No Device check and clear\",\r\n                1,\"Type compatible V1.0 Device\",\r\n                2,\"Type compatible V1.1 Device\",\r\n                3,\"Type compatible V1.1 Device with Backup + Restore\",\r\n                4,\"Type compatible V1.1 Device with Restore\";\r\n        Param234 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Vendor ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x00,0x7FFF,0x00,       $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param235 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Device ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x0,0x00FFFFFF,0x0,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param236 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Fail Safe Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum236 =\r\n                0,\"No Fail Safe\",\r\n                1,\"Fail Safe Reset Value\",\r\n                2,\"Fail Safe Old Value\",\r\n                3,\"Fail Safe with Pattern\";\r\n        Param237 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Fail Safe DO Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum237 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param238 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Mode I/Q UA\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum238 =\r\n                0,\"Off (IO-Link Type A Supply)\",\r\n                1,\"On (IO-Link Type B Supply)\",\r\n                2,\"Digital Output\";\r\n        Param239 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X3 (B-Port) - Fail Safe DO Mode I/Q UA\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum239 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param330 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Port Mode\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,3,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum330 =\r\n                0,\"Disabled\",\r\n                1,\"Digital Input (C/Q)\",\r\n                2,\"Digital Output (C/Q)\",\r\n                3,\"IO-Link (C/Q)\";\r\n        Param331 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Port Cycle Time\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,7,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum331 =\r\n                0,\"As fast as possible\",\r\n                1,\"2 ms\",\r\n                2,\"4 ms\",\r\n                3,\"8 ms\",\r\n                4,\"16 ms\",\r\n                5,\"32 ms\",\r\n                6,\"64 ms\",\r\n                7,\"128 ms\";\r\n        Param333 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Validation / Data Storage\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum333 =\r\n                0,\"No Device check and clear\",\r\n                1,\"Type compatible V1.0 Device\",\r\n                2,\"Type compatible V1.1 Device\",\r\n                3,\"Type compatible V1.1 Device with Backup + Restore\",\r\n                4,\"Type compatible V1.1 Device with Restore\";\r\n        Param334 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Vendor ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x00,0x7FFF,0x00,       $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param335 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Device ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x0,0x00FFFFFF,0x0,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param336 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Fail Safe Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum336 =\r\n                0,\"No Fail Safe\",\r\n                1,\"Fail Safe Reset Value\",\r\n                2,\"Fail Safe Old Value\",\r\n                3,\"Fail Safe with Pattern\";\r\n        Param337 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Fail Safe DO Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum337 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param338 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Mode I/Q UA\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum338 =\r\n                0,\"Off (IO-Link Type A Supply)\",\r\n                1,\"On (IO-Link Type B Supply)\",\r\n                2,\"Digital Output\";\r\n        Param339 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X4 (B-Port) - Fail Safe DO Mode I/Q UA\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum339 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param430 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X5 (A-Port) - Port Mode\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,3,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum430 =\r\n                0,\"Disabled\",\r\n                1,\"Digital Input (C/Q)\",\r\n                2,\"Digital Output (C/Q)\",\r\n                3,\"IO-Link (C/Q)\";\r\n        Param431 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X5 (A-Port) - Port Cycle Time\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,7,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum431 =\r\n                0,\"As fast as possible\",\r\n                1,\"2 ms\",\r\n                2,\"4 ms\",\r\n                3,\"8 ms\",\r\n                4,\"16 ms\",\r\n                5,\"32 ms\",\r\n                6,\"64 ms\",\r\n                7,\"128 ms\";\r\n        Param433 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X5 (A-Port) - Validation / Data Storage\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum433 =\r\n                0,\"No Device check and clear\",\r\n                1,\"Type compatible V1.0 Device\",\r\n                2,\"Type compatible V1.1 Device\",\r\n                3,\"Type compatible V1.1 Device with Backup + Restore\",\r\n                4,\"Type compatible V1.1 Device with Restore\";\r\n        Param434 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"X5 (A-Port) - Vendor ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x00,0x7FFF,0x00,       $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param435 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"X5 (A-Port) - Device ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x0,0x00FFFFFF,0x0,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param436 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X5 (A-Port) - Fail Safe Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum436 =\r\n                0,\"No Fail Safe\",\r\n                1,\"Fail Safe Reset Value\",\r\n                2,\"Fail Safe Old Value\",\r\n                3,\"Fail Safe with Pattern\";\r\n        Param437 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X5 (A-Port) - Fail Safe DO Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum437 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param530 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X6 (A-Port) - Port Mode\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,3,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum530 =\r\n                0,\"Disabled\",\r\n                1,\"Digital Input (C/Q)\",\r\n                2,\"Digital Output (C/Q)\",\r\n                3,\"IO-Link (C/Q)\";\r\n        Param531 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X6 (A-Port) - Port Cycle Time\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,7,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum531 =\r\n                0,\"As fast as possible\",\r\n                1,\"2 ms\",\r\n                2,\"4 ms\",\r\n                3,\"8 ms\",\r\n                4,\"16 ms\",\r\n                5,\"32 ms\",\r\n                6,\"64 ms\",\r\n                7,\"128 ms\";\r\n        Param533 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X6 (A-Port) - Validation / Data Storage\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum533 =\r\n                0,\"No Device check and clear\",\r\n                1,\"Type compatible V1.0 Device\",\r\n                2,\"Type compatible V1.1 Device\",\r\n                3,\"Type compatible V1.1 Device with Backup + Restore\",\r\n                4,\"Type compatible V1.1 Device with Restore\";\r\n        Param534 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"X6 (A-Port) - Vendor ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x00,0x7FFF,0x00,       $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param535 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"X6 (A-Port) - Device ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x0,0x00FFFFFF,0x0,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param536 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X6 (A-Port) - Fail Safe Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum536 =\r\n                0,\"No Fail Safe\",\r\n                1,\"Fail Safe Reset Value\",\r\n                2,\"Fail Safe Old Value\",\r\n                3,\"Fail Safe with Pattern\";\r\n        Param537 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X6 (A-Port) - Fail Safe DO Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum537 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param630 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X7 (A-Port) - Port Mode\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,3,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum630 =\r\n                0,\"Disabled\",\r\n                1,\"Digital Input (C/Q)\",\r\n                2,\"Digital Output (C/Q)\",\r\n                3,\"IO-Link (C/Q)\";\r\n        Param631 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X7 (A-Port) - Port Cycle Time\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,7,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum631 =\r\n                0,\"As fast as possible\",\r\n                1,\"2 ms\",\r\n                2,\"4 ms\",\r\n                3,\"8 ms\",\r\n                4,\"16 ms\",\r\n                5,\"32 ms\",\r\n                6,\"64 ms\",\r\n                7,\"128 ms\";\r\n        Param633 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X7 (A-Port) - Validation / Data Storage\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum633 =\r\n                0,\"No Device check and clear\",\r\n                1,\"Type compatible V1.0 Device\",\r\n                2,\"Type compatible V1.1 Device\",\r\n                3,\"Type compatible V1.1 Device with Backup + Restore\",\r\n                4,\"Type compatible V1.1 Device with Restore\";\r\n        Param634 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"X7 (A-Port) - Vendor ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x00,0x7FFF,0x00,       $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param635 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"X7 (A-Port) - Device ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x0,0x00FFFFFF,0x0,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param636 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X7 (A-Port) - Fail Safe Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum636 =\r\n                0,\"No Fail Safe\",\r\n                1,\"Fail Safe Reset Value\",\r\n                2,\"Fail Safe Old Value\",\r\n                3,\"Fail Safe with Pattern\";\r\n        Param637 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X7 (A-Port) - Fail Safe DO Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum637 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n        Param730 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X8 (A-Port) - Port Mode\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,3,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum730 =\r\n                0,\"Disabled\",\r\n                1,\"Digital Input (C/Q)\",\r\n                2,\"Digital Output (C/Q)\",\r\n                3,\"IO-Link (C/Q)\";\r\n        Param731 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC6,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X8 (A-Port) - Port Cycle Time\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,7,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum731 =\r\n                0,\"As fast as possible\",\r\n                1,\"2 ms\",\r\n                2,\"4 ms\",\r\n                3,\"8 ms\",\r\n                4,\"16 ms\",\r\n                5,\"32 ms\",\r\n                6,\"64 ms\",\r\n                7,\"128 ms\";\r\n        Param733 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X8 (A-Port) - Validation / Data Storage\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,4,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum733 =\r\n                0,\"No Device check and clear\",\r\n                1,\"Type compatible V1.0 Device\",\r\n                2,\"Type compatible V1.1 Device\",\r\n                3,\"Type compatible V1.1 Device with Backup + Restore\",\r\n                4,\"Type compatible V1.1 Device with Restore\";\r\n        Param734 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC7,                   $ Data Type\r\n                2,                      $ Data Size in bytes\r\n                \"X8 (A-Port) - Vendor ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x00,0x7FFF,0x00,       $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param735 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC8,                   $ Data Type\r\n                4,                      $ Data Size in bytes\r\n                \"X8 (A-Port) - Device ID\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0x0,0x00FFFFFF,0x0,     $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Param736 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X8 (A-Port) - Fail Safe Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,3,0,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum736 =\r\n                0,\"No Fail Safe\",\r\n                1,\"Fail Safe Reset Value\",\r\n                2,\"Fail Safe Old Value\",\r\n                3,\"Fail Safe with Pattern\";\r\n        Param737 =\r\n                0,                      $ reserved, shall equal 0\r\n                ,,                      $ Link Path Size, Link Path\r\n                0x0000,                 $ Descriptor\r\n                0xC2,                   $ Data Type\r\n                1,                      $ Data Size in bytes\r\n                \"X8 (A-Port) - Fail Safe DO Mode C/Q\",    $ name\r\n                \"\",                     $ units\r\n                \"\",                     $ help string\r\n                0,2,1,                  $ min, max, default data values\r\n                ,,,,                    $ mult, div, base, offset scaling\r\n                ,,,,                    $ mult, div, base, offset links\r\n                ;                       $ decimal places\r\n        Enum737 =\r\n                0,\"Fail Safe Reset Value\",\r\n                1,\"Fail Safe Old Value\",\r\n                2,\"Fail Safe Set Value\";\r\n\r\n[Assembly]\r\n        Object_Name = \"Assembly Object\";\r\n        Object_Class_Code = 0x04;\r\n        Assem100 =\r\n                \"Assembly 100 Input \",\r\n                \"20 04 24 64 30 03\",\r\n                276,\r\n                0x0000,\r\n                ,,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3;\r\n\r\n        Assem101 =\r\n                \"Assembly 101 Input \",\r\n                \"20 04 24 65 30 03\",\r\n                450,\r\n                0x0000,\r\n                ,,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3,\r\n                16,Param3;\r\n\r\n        Assem150 =\r\n                \"Assembly 150 Out \",\r\n                \"20 04 24 96 30 03\",\r\n                258,\r\n                0x0001,\r\n                ,,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4;\r\n\r\n        Assem151 =\r\n                \"Assembly 151 Out \",\r\n                \"20 04 24 97 30 03\",\r\n                302,\r\n                0x0001,\r\n                ,,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4,\r\n                16,Param4;\r\n\r\n        Assem199 =\r\n                \"Config Assembly\",\r\n                \"20 04 24 C7 30 03\",\r\n                106,\r\n                0x0001,\r\n                ,,\r\n                8,Param28,\r\n                8,Param29,\r\n                8,Param30,\r\n                8,Param31,\r\n                8,Param5,\r\n                8,Param33,\r\n                16,Param34,\r\n                32,Param35,\r\n                8,Param36,\r\n                8,Param37,\r\n                8,Param130,\r\n                8,Param131,\r\n                8,Param5,\r\n                8,Param133,\r\n                16,Param134,\r\n                32,Param135,\r\n                8,Param136,\r\n                8,Param137,\r\n                8,Param230,\r\n                8,Param231,\r\n                8,Param5,\r\n                8,Param233,\r\n                16,Param234,\r\n                32,Param235,\r\n                8,Param236,\r\n                8,Param237,\r\n                8,Param330,\r\n                8,Param331,\r\n                8,Param5,\r\n                8,Param333,\r\n                16,Param334,\r\n                32,Param335,\r\n                8,Param336,\r\n                8,Param337,\r\n                8,Param430,\r\n                8,Param431,\r\n                8,Param5,\r\n                8,Param433,\r\n                16,Param434,\r\n                32,Param435,\r\n                8,Param436,\r\n                8,Param437,\r\n                8,Param530,\r\n                8,Param531,\r\n                8,Param5,\r\n                8,Param533,\r\n                16,Param534,\r\n                32,Param535,\r\n                8,Param536,\r\n                8,Param537,\r\n                8,Param630,\r\n                8,Param631,\r\n                8,Param5,\r\n                8,Param633,\r\n                16,Param634,\r\n                32,Param635,\r\n                8,Param636,\r\n                8,Param637,\r\n                8,Param730,\r\n                8,Param731,\r\n                8,Param5,\r\n                8,Param733,\r\n                16,Param734,\r\n                32,Param735,\r\n                8,Param736,\r\n                8,Param737,\r\n                8,Param38,\r\n                8,Param138,\r\n                8,Param238,\r\n                8,Param338,\r\n                8,Param39,\r\n                8,Param139,\r\n                8,Param239,\r\n                8,Param339;\r\n\r\n[Connection Manager]\r\n        Object_Name = \"Connection Manager Object\";\r\n        Object_Class_Code = 0x06;\r\n        PITNS = Yes;                    $ Support of Network Segment: Production Inhibit Time Milliseconds\r\n        PITNS_usec = No;                $ Support of Network Segment: Production Inhibit Time Microseconds\r\n        Connection1 =\r\n                0x04010002,             $ Trigger and Transport\r\n                0x44640405,             $ Connnection Parameters\r\n                Param19,Param13,Assem151,    $ O->T RPI, size, format\r\n                Param19,Param12,Assem101,    $ T->O RPI, size, format\r\n                ,,                      $ proxy config size, format\r\n                Param20,Assem199,       $ target config size, format\r\n                \"Exclusive Owner IO-Acyc-Diag-EnMo\",    $ Connection Name\r\n                \"Exclusive Owner with IO-Link I/O data + Acyclic channel + Diagnosis + Energy Monitoring\",    $ help string\r\n                \"20 04 24 C7 2C 97 2C 65\";    $ Path\r\n\r\n        Connection2 =\r\n                0x04010002,             $ Trigger and Transport\r\n                0x44640405,             $ Connnection Parameters\r\n                Param19,Param2,Assem150,$ O->T RPI, size, format\r\n                Param19,Param1,Assem100,$ T->O RPI, size, format\r\n                ,,                      $ proxy config size, format\r\n                Param20,Assem199,       $ target config size, format\r\n                \"Exclusive Owner IO\",   $ Connection Name\r\n                \"Exclusive Owner with IO-Link I/O data\",    $ help string\r\n                \"20 04 24 C7 2C 96 2C 64\";    $ Path\r\n\r\n        Connection3 =\r\n                0x02010002,             $ Trigger and Transport\r\n                0x44640305,             $ Connnection Parameters\r\n                ,0,,                    $ O->T RPI, size, format\r\n                Param19,Param1,Assem100,$ T->O RPI, size, format\r\n                ,,                      $ proxy config size, format\r\n                Param20,Assem199,       $ target config size, format\r\n                \"Input Only IO\",        $ Connection Name\r\n                \"Input Only with IO-Link I/O data\",    $ help string\r\n                \"20 04 24 C7 2C C1 2C 64\";    $ Path\r\n\r\n        Connection4 =\r\n                0x01010002,             $ Trigger and Transport\r\n                0x44640305,             $ Connnection Parameters\r\n                ,0,,                    $ O->T RPI, size, format\r\n                Param19,Param1,Assem100,$ T->O RPI, size, format\r\n                ,,                      $ proxy config size, format\r\n                ,,                      $ target config size, format\r\n                \"Listen Only IO\",       $ Connection Name\r\n                \"Listen Only with IO-Link I/O data\",    $ help string\r\n                \"20 04 24 C7 2C C0 2C 64\";    $ Path\r\n\r\n        Connection5 =\r\n                0x02010002,             $ Trigger and Transport\r\n                0x44640305,             $ Connnection Parameters\r\n                ,0,,                    $ O->T RPI, size, format\r\n                Param19,Param12,Assem101,    $ T->O RPI, size, format\r\n                ,,                      $ proxy config size, format\r\n                Param20,Assem199,       $ target config size, format\r\n                \"Input Only IO-Acyc-Diag-EnMo\",    $ Connection Name\r\n                \"Input Only with IO-Link I/O data + Acyclic channel + Diagnosis + Energy Monitoring\",    $ help string\r\n                \"20 04 24 C7 2C C1 2C 65\";    $ Path\r\n\r\n        Connection6 =\r\n                0x01010002,             $ Trigger and Transport\r\n                0x44640305,             $ Connnection Parameters\r\n                ,0,,                    $ O->T RPI, size, format\r\n                Param19,Param12,Assem101,    $ T->O RPI, size, format\r\n                ,,                      $ proxy config size, format\r\n                ,,                      $ target config size, format\r\n                \"Listen Only IO-Acyc-Diag-EnMo\",    $ Connection Name\r\n                \"Listen Only with IO-Link I/O data + Acyclic channel + Diagnosis + Energy Monitoring\",    $ help string\r\n                \"20 04 24 C7 2C C0 2C 65\";    $ Path\r\n\r\n[Capacity]\r\n        ConnOverhead = .004;            $ Connection Overhead\r\n        MaxIOConnections = 5;           $ Maximum number of Class 1 Connections\r\n        MaxMsgConnections = 8;          $ Maximum number of Class 3 Connections\r\n        TSpec1 = TxRx, 10, 4000;        $ packets per sec @ 10 bytes\r\n        TSpec2 = TxRx, 504, 3000;       $ packets per sec @ 504 bytes\r\n\r\n[DLR Class]\r\n        Revision = 3;\r\n        Object_Name = \"Device Level Ring Object\";\r\n        Object_Class_Code = 0x47;\r\n        MaxInst = 1;\r\n        Number_Of_Static_Instances = 1;\r\n        Max_Number_Of_Dynamic_Instances = 0;\r\n\r\n[TCP/IP Interface Class]\r\n        Revision = 4;\r\n        Object_Name = \"TCP/IP Interface Object\";\r\n        Object_Class_Code = 0xF5;\r\n        MaxInst = 1;\r\n        Number_Of_Static_Instances = 1;\r\n        Max_Number_Of_Dynamic_Instances = 0;\r\n\r\n[Ethernet Link Class]\r\n        Revision = 4;\r\n        Object_Name = \"Ethernet Link Object\";\r\n        Object_Class_Code = 0xF6;\r\n        MaxInst = 2;\r\n        Number_Of_Static_Instances = 2;\r\n        Max_Number_Of_Dynamic_Instances = 0;\r\n        InterfaceLabel1 = \"XF1\";\r\n        InterfaceLabel2 = \"XF2\";\r\n\r\n[QoS Class]\r\n        Revision = 1;\r\n        Object_Name = \"QoS Object\";\r\n        Object_Class_Code = 0x48;\r\n        MaxInst = 1;\r\n        Number_Of_Static_Instances = 1;\r\n        Max_Number_Of_Dynamic_Instances = 0;\r\n\r\n[LLDP Management Class]\r\n        Revision = 1;\r\n        Object_Name = \"LLDP Management Object\";\r\n        Object_Class_Code = 0x109;\r\n        MaxInst = 1;\r\n        Number_Of_Static_Instances = 1;\r\n        Max_Number_Of_Dynamic_Instances = 0;\r\n\r\n[LLDP Data Table Class]\r\n        Revision = 1;\r\n        Object_Name = \"LLDP Data Table Object\";\r\n        Object_Class_Code = 0x10A;\r\n        MaxInst = 8;\r\n        Number_Of_Static_Instances = 0;\r\n        Max_Number_Of_Dynamic_Instances = 8;\r\n\r\n$ ****************************************************************************\r\n$ EOF\r\n$ ****************************************************************************\r\n",
+        "connection": "Connection1",
+        "connections": [
+            {
+                "value": "Connection1",
+                "label": "Connection1:Exclusive Owner IO-Acyc-Diag-EnMo"
+            },
+            {
+                "value": "Connection2",
+                "label": "Connection2:Exclusive Owner IO"
+            },
+            {
+                "value": "Connection3",
+                "label": "Connection3:Input Only IO"
+            },
+            {
+                "value": "Connection4",
+                "label": "Connection4:Listen Only IO"
+            },
+            {
+                "value": "Connection5",
+                "label": "Connection5:Input Only IO-Acyc-Diag-EnMo"
+            },
+            {
+                "value": "Connection6",
+                "label": "Connection6:Listen Only IO-Acyc-Diag-EnMo"
+            }
+        ],
+        "configdata": [
+            {
+                "size": "8",
+                "value": "1",
+                "description": "Port Process Data Swap",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "4",
+                "description": "Port Process Data Size",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "3",
+                "description": "X1 (B-Port) - Port Mode",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X1 (B-Port) - Port Cycle Time",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "Reserved",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X1 (B-Port) - Validation / Data Storage",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "16",
+                "value": "0",
+                "description": "X1 (B-Port) - Vendor ID",
+                "decimals": "0",
+                "type": "199"
+            },
+            {
+                "size": "32",
+                "value": "0",
+                "description": "X1 (B-Port) - Device ID",
+                "decimals": "0",
+                "type": "200"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X1 (B-Port) - Fail Safe Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X1 (B-Port) - Fail Safe DO Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "3",
+                "description": "X2 (B-Port) - Port Mode",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X2 (B-Port) - Port Cycle Time",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "Reserved",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X2 (B-Port) - Validation / Data Storage",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "16",
+                "value": "0",
+                "description": "X2 (B-Port) - Vendor ID",
+                "decimals": "0",
+                "type": "199"
+            },
+            {
+                "size": "32",
+                "value": "0",
+                "description": "X2 (B-Port) - Device ID",
+                "decimals": "0",
+                "type": "200"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X2 (B-Port) - Fail Safe Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X2 (B-Port) - Fail Safe DO Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "3",
+                "description": "X3 (B-Port) - Port Mode",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X3 (B-Port) - Port Cycle Time",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "Reserved",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X3 (B-Port) - Validation / Data Storage",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "16",
+                "value": "0",
+                "description": "X3 (B-Port) - Vendor ID",
+                "decimals": "0",
+                "type": "199"
+            },
+            {
+                "size": "32",
+                "value": "0",
+                "description": "X3 (B-Port) - Device ID",
+                "decimals": "0",
+                "type": "200"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X3 (B-Port) - Fail Safe Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X3 (B-Port) - Fail Safe DO Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "3",
+                "description": "X4 (B-Port) - Port Mode",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X4 (B-Port) - Port Cycle Time",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "Reserved",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X4 (B-Port) - Validation / Data Storage",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "16",
+                "value": "0",
+                "description": "X4 (B-Port) - Vendor ID",
+                "decimals": "0",
+                "type": "199"
+            },
+            {
+                "size": "32",
+                "value": "0",
+                "description": "X4 (B-Port) - Device ID",
+                "decimals": "0",
+                "type": "200"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X4 (B-Port) - Fail Safe Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X4 (B-Port) - Fail Safe DO Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "3",
+                "description": "X5 (A-Port) - Port Mode",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X5 (A-Port) - Port Cycle Time",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "Reserved",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X5 (A-Port) - Validation / Data Storage",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "16",
+                "value": "0",
+                "description": "X5 (A-Port) - Vendor ID",
+                "decimals": "0",
+                "type": "199"
+            },
+            {
+                "size": "32",
+                "value": "0",
+                "description": "X5 (A-Port) - Device ID",
+                "decimals": "0",
+                "type": "200"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X5 (A-Port) - Fail Safe Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X5 (A-Port) - Fail Safe DO Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "3",
+                "description": "X6 (A-Port) - Port Mode",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X6 (A-Port) - Port Cycle Time",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "Reserved",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X6 (A-Port) - Validation / Data Storage",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "16",
+                "value": "0",
+                "description": "X6 (A-Port) - Vendor ID",
+                "decimals": "0",
+                "type": "199"
+            },
+            {
+                "size": "32",
+                "value": "0",
+                "description": "X6 (A-Port) - Device ID",
+                "decimals": "0",
+                "type": "200"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X6 (A-Port) - Fail Safe Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X6 (A-Port) - Fail Safe DO Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "3",
+                "description": "X7 (A-Port) - Port Mode",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X7 (A-Port) - Port Cycle Time",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "Reserved",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X7 (A-Port) - Validation / Data Storage",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "16",
+                "value": "0",
+                "description": "X7 (A-Port) - Vendor ID",
+                "decimals": "0",
+                "type": "199"
+            },
+            {
+                "size": "32",
+                "value": "0",
+                "description": "X7 (A-Port) - Device ID",
+                "decimals": "0",
+                "type": "200"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X7 (A-Port) - Fail Safe Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X7 (A-Port) - Fail Safe DO Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "3",
+                "description": "X8 (A-Port) - Port Mode",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X8 (A-Port) - Port Cycle Time",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "Reserved",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X8 (A-Port) - Validation / Data Storage",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "16",
+                "value": "0",
+                "description": "X8 (A-Port) - Vendor ID",
+                "decimals": "0",
+                "type": "199"
+            },
+            {
+                "size": "32",
+                "value": "0",
+                "description": "X8 (A-Port) - Device ID",
+                "decimals": "0",
+                "type": "200"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X8 (A-Port) - Fail Safe Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X8 (A-Port) - Fail Safe DO Mode C/Q",
+                "decimals": "0",
+                "type": "194"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X1 (B-Port) - Mode I/Q UA",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X2 (B-Port) - Mode I/Q UA",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X3 (B-Port) - Mode I/Q UA",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "0",
+                "description": "X4 (B-Port) - Mode I/Q UA",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X1 (B-Port) - Fail Safe DO Mode I/Q UA",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X2 (B-Port) - Fail Safe DO Mode I/Q UA",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X3 (B-Port) - Fail Safe DO Mode I/Q UA",
+                "decimals": "0",
+                "type": "198"
+            },
+            {
+                "size": "8",
+                "value": "1",
+                "description": "X4 (B-Port) - Fail Safe DO Mode I/Q UA",
+                "decimals": "0",
+                "type": "198"
+            }
+        ]
+    },
+    {
+        "id": "b5c5bba30ab09e96",
+        "type": "eip-io scanner",
+        "name": "Scanner",
+        "ipaddress": "192.168.2.150"
+    },
+    {
+        "id": "bfc338eff2d59ded",
+        "type": "global-config",
+        "env": [],
+        "modules": {
+            "@serafintech/node-red-contrib-eip-io": "1.2.1"
+        }
+    }
+]

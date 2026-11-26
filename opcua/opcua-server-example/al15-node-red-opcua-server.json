@@ -1,0 +1,822 @@
+[
+    {
+        "id": "cc04026971c1fea7",
+        "type": "tab",
+        "label": "OPC UA Server",
+        "disabled": false,
+        "info": "",
+        "env": []
+    },
+    {
+        "id": "c39b6f800d721b67",
+        "type": "group",
+        "z": "cc04026971c1fea7",
+        "style": {
+            "stroke": "#999999",
+            "stroke-opacity": "1",
+            "fill": "none",
+            "fill-opacity": "1",
+            "label": true,
+            "label-position": "nw",
+            "color": "#a4a4a4"
+        },
+        "nodes": [
+            "535c191d3939f139",
+            "de12a351cbcbd992",
+            "0acb566c7f38c7c2",
+            "8627e0667b8a144c",
+            "8342e7aaacc4bc08",
+            "8e0c4300f1c2221e",
+            "6304a0ce83531271",
+            "34bf5bdad47f3832",
+            "3179bbb4785a939d",
+            "4972103e6ad3eb4d",
+            "cb95ade87dcb4a5c",
+            "84e114d99cd6db4c",
+            "a640e549db173a33",
+            "3d5e7a75e9bd5a17",
+            "78e7185d5f007205",
+            "12b7ca4db1815fc8",
+            "a39ea6499d8e8e87",
+            "7c05f74e2fd46030",
+            "49dd265c91fc0805",
+            "50e02cd8e53d820d",
+            "53a583c63d10134c",
+            "8f6197de4d11e40e",
+            "b4f04cc11d63d880"
+        ],
+        "x": 14,
+        "y": 19,
+        "w": 1592,
+        "h": 502
+    },
+    {
+        "id": "dc83d06eb1b35cea",
+        "type": "group",
+        "z": "cc04026971c1fea7",
+        "style": {
+            "stroke": "#999999",
+            "stroke-opacity": "1",
+            "fill": "none",
+            "fill-opacity": "1",
+            "label": true,
+            "label-position": "nw",
+            "color": "#767676"
+        },
+        "nodes": [
+            "2cf79f89bf07129a",
+            "697de6f08c67b51f",
+            "c5e5b6323e4871d4",
+            "b9501becf2009e4c",
+            "00fca2f4e41baa2d",
+            "f16b3e65ac8f7c6b",
+            "85e92d0fcb277fc6",
+            "54ac3259b9c75168",
+            "b90d7fb01ad0007f"
+        ],
+        "x": 24,
+        "y": 579,
+        "w": 842,
+        "h": 222
+    },
+    {
+        "id": "535c191d3939f139",
+        "type": "comment",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "OPC UA Server: readback-first registration, status code based verification",
+        "info": "Registration loop (every 5 s): read the variable first. Only on BadNodeIdUnknown an addVariable is sent, followed by a readback.\nA second addVariable for an existing node would reset its value to 0 and throw in the server node - this flow avoids it.\n\nHealth check (every 60 s): reads all verified variables. BadNodeIdUnknown -> re-registration. Other errors -> not ready after 3 failures.\n\nValue writes: send msg.payload = { variable: \"Name\", value: x } to 'Write if ready'. Datatype is taken from the definition list.\n\nDefine variables only in 'Init verification state'.",
+        "x": 330,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "0acb566c7f38c7c2",
+        "type": "inject",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Init on deploy",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 160,
+        "y": 120,
+        "wires": [
+            [
+                "8627e0667b8a144c"
+            ]
+        ]
+    },
+    {
+        "id": "8627e0667b8a144c",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Init verification state",
+        "func": "// Central OPC UA variable list - the ONLY place where variables are defined.\n// Supported nodeId formats: ns=1;s=Name or ns=1;i=1234\n// (addVariable of node-red-contrib-opcua only works reliably in ns=1, the server's own namespace).\n// datatype: Double, Float, Int16, Int32, UInt16, UInt32, Boolean, String, ...\nconst variables = [\n    { name: \"Counter2\", nodeId: \"ns=1;s=Counter2\", datatype: \"Double\", active: true }\n\n    // Future examples:\n    // ,{ name: \"Temperature\",  nodeId: \"ns=1;s=Temperature\",  datatype: \"Double\",  active: false }\n    // ,{ name: \"DeviceStatus\", nodeId: \"ns=1;s=DeviceStatus\", datatype: \"String\",  active: false }\n    // ,{ name: \"Port1Active\",  nodeId: \"ns=1;s=Port1Active\",  datatype: \"Boolean\", active: false }\n];\n\n// Validate definitions once, so typos do not end in an endless retry loop.\nconst errors = [];\nconst names = new Set();\nfor (const v of variables) {\n    if (!v.name) errors.push(\"variable without name\");\n    if (names.has(v.name)) errors.push(\"duplicate name \" + v.name);\n    names.add(v.name);\n    if (!/^ns=1;[si]=.+$/.test(v.nodeId || \"\")) errors.push(v.name + \": nodeId must look like ns=1;s=Name or ns=1;i=123\");\n    if (!v.datatype) errors.push(v.name + \": datatype missing\");\n}\nif (errors.length > 0) {\n    node.error(\"Invalid OPC UA variable definitions: \" + errors.join(\"; \"));\n    node.status({ fill: \"red\", shape: \"dot\", text: \"invalid definitions - see debug\" });\n    return null;\n}\n\nconst status = {};\nfor (const v of variables) {\n    status[v.name] = {\n        ready: false,        // variable verified by readback -> value writes allowed\n        pending: false,      // a check/add is in flight\n        pendingSince: null,\n        retry: 0,\n        addAttempts: 0,\n        healthFails: 0,\n        lastCheck: null,\n        lastError: null\n    };\n}\n\nflow.set(\"opcua_var_definitions\", variables);\nflow.set(\"opcua_var_status\", status);\n\nnode.status({ fill: \"yellow\", shape: \"ring\", text: \"states reset (\" + variables.filter(v => v.active).length + \" active)\" });\n\nmsg.payload = {\n    result: \"init\",\n    variables: variables.filter(v => v.active).map(v => v.name)\n};\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 420,
+        "y": 120,
+        "wires": [
+            [
+                "53a583c63d10134c"
+            ]
+        ]
+    },
+    {
+        "id": "8342e7aaacc4bc08",
+        "type": "inject",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Registration loop every 5s",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "5",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "5",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 180,
+        "y": 180,
+        "wires": [
+            [
+                "8e0c4300f1c2221e"
+            ]
+        ]
+    },
+    {
+        "id": "8e0c4300f1c2221e",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Select next variable to verify",
+        "func": "// Runs every 5 s. Picks the next active variable that is not ready and\n// starts a READBACK first. addVariable is only sent if the readback reports\n// BadNodeIdUnknown (see \"Evaluate readback\").\n// Reason: a second addVariable for an existing node resets the server value to 0\n// and throws inside the server node.\nconst PENDING_TIMEOUT_MS = 15000;\n\nconst definitions = flow.get(\"opcua_var_definitions\");\nconst status = flow.get(\"opcua_var_status\") || {};\n\nif (!definitions) {\n    node.status({ fill: \"grey\", shape: \"ring\", text: \"waiting for init\" });\n    return null;\n}\n\nconst active = definitions.filter(v => v.active);\nif (active.length === 0) {\n    node.status({ fill: \"grey\", shape: \"ring\", text: \"no active OPC UA variables\" });\n    return null;\n}\n\nconst now = Date.now();\n\n// Only one registration in flight. Release it if nobody answered\n// (server not running yet, client not connected, exception in server node ...).\nfor (const v of active) {\n    const s = status[v.name];\n    if (s && s.pending) {\n        if (now - s.pendingSince < PENDING_TIMEOUT_MS) {\n            node.status({ fill: \"blue\", shape: \"ring\", text: \"waiting for \" + v.name });\n            return null;\n        }\n        s.pending = false;\n        s.lastError = \"timeout - no answer within \" + PENDING_TIMEOUT_MS / 1000 + \" s\";\n    }\n}\n\nconst readyCount = active.filter(v => status[v.name] && status[v.name].ready === true).length;\nconst next = active.find(v => !(status[v.name] && status[v.name].ready === true));\n\nif (!next) {\n    flow.set(\"opcua_var_status\", status);\n    node.status({ fill: \"green\", shape: \"dot\", text: \"all variables verified \" + readyCount + \"/\" + active.length });\n    return null;\n}\n\nconst s = status[next.name] || (status[next.name] = {\n    ready: false, retry: 0, addAttempts: 0, healthFails: 0, lastError: null\n});\ns.pending = true;\ns.pendingSince = now;\ns.retry = (s.retry || 0) + 1;\ns.lastCheck = new Date(now).toISOString();\nflow.set(\"opcua_var_status\", status);\n\nnode.status({\n    fill: \"yellow\", shape: \"ring\",\n    text: \"check \" + next.name + \" (try \" + s.retry + \") \" + readyCount + \"/\" + active.length\n});\n\nreturn {\n    topic: next.nodeId,\n    payload: \"\",\n    opcuaVar: next,\n    opcuaCheck: \"registration\"\n};",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 460,
+        "y": 180,
+        "wires": [
+            [
+                "78e7185d5f007205"
+            ]
+        ]
+    },
+    {
+        "id": "6304a0ce83531271",
+        "type": "inject",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Health check every 60s",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "60",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "30",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 170,
+        "y": 240,
+        "wires": [
+            [
+                "34bf5bdad47f3832"
+            ]
+        ]
+    },
+    {
+        "id": "34bf5bdad47f3832",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Build health check reads",
+        "func": "// Periodic readback of all variables that are currently ready.\n// Not-ready variables are handled by the registration loop.\nconst definitions = flow.get(\"opcua_var_definitions\") || [];\nconst status = flow.get(\"opcua_var_status\") || {};\n\nconst toCheck = definitions.filter(v => v.active && status[v.name] && status[v.name].ready === true);\n\nif (toCheck.length === 0) {\n    node.status({ fill: \"grey\", shape: \"ring\", text: \"nothing to check\" });\n    return null;\n}\n\nnode.status({ fill: \"blue\", shape: \"ring\", text: \"health check \" + toCheck.length + \" variable(s)\" });\n\nreturn [toCheck.map(v => ({\n    topic: v.nodeId,\n    payload: \"\",\n    opcuaVar: v,\n    opcuaCheck: \"health\"\n}))];",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 440,
+        "y": 240,
+        "wires": [
+            [
+                "3179bbb4785a939d"
+            ]
+        ]
+    },
+    {
+        "id": "3179bbb4785a939d",
+        "type": "delay",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "max 5 reads/s",
+        "pauseType": "rate",
+        "timeout": "5",
+        "timeoutUnits": "seconds",
+        "rate": "5",
+        "nbRateUnits": "1",
+        "rateUnits": "second",
+        "randomFirst": "1",
+        "randomLast": "5",
+        "randomUnits": "seconds",
+        "drop": false,
+        "allowrate": false,
+        "outputs": 1,
+        "x": 690,
+        "y": 240,
+        "wires": [
+            [
+                "78e7185d5f007205"
+            ]
+        ]
+    },
+    {
+        "id": "4972103e6ad3eb4d",
+        "type": "inject",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Reset registration state",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 180,
+        "y": 300,
+        "wires": [
+            [
+                "cb95ade87dcb4a5c"
+            ]
+        ]
+    },
+    {
+        "id": "cb95ade87dcb4a5c",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Reset ready flags",
+        "func": "// Forces a new verification of all variables.\n// Existing variables are NOT re-added (readback first), so values are kept.\nconst definitions = flow.get(\"opcua_var_definitions\") || [];\nconst status = {};\n\nfor (const v of definitions) {\n    status[v.name] = {\n        ready: false, pending: false, pendingSince: null, retry: 0,\n        addAttempts: 0, healthFails: 0, lastCheck: null, lastError: \"manual reset\"\n    };\n}\nflow.set(\"opcua_var_status\", status);\n\nnode.status({ fill: \"yellow\", shape: \"ring\", text: \"all variable states reset\" });\n\nmsg.payload = {\n    result: \"reset\",\n    variables: definitions.map(v => v.name)\n};\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 420,
+        "y": 300,
+        "wires": [
+            [
+                "53a583c63d10134c"
+            ]
+        ]
+    },
+    {
+        "id": "84e114d99cd6db4c",
+        "type": "inject",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "manual count update",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 170,
+        "y": 400,
+        "wires": [
+            [
+                "a640e549db173a33"
+            ]
+        ]
+    },
+    {
+        "id": "a640e549db173a33",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Counter2 ++ (only if ready)",
+        "func": "// Example data source. Counts only while Counter2 is verified, so no values are lost.\nconst VARIABLE = \"Counter2\";\nconst s = (flow.get(\"opcua_var_status\") || {})[VARIABLE];\n\nif (!s || s.ready !== true) {\n    node.status({ fill: \"yellow\", shape: \"ring\", text: VARIABLE + \" not ready - value blocked\" });\n    return null;\n}\n\nconst count = (flow.get(\"count\") || 0) + 1;\nflow.set(\"count\", count);\n\nnode.status({ fill: \"green\", shape: \"dot\", text: VARIABLE + \" = \" + count });\n\nmsg.payload = { variable: VARIABLE, value: count };\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 430,
+        "y": 400,
+        "wires": [
+            [
+                "3d5e7a75e9bd5a17"
+            ]
+        ]
+    },
+    {
+        "id": "3d5e7a75e9bd5a17",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Write if ready",
+        "func": "// Generic write for all defined variables.\n// Input:  msg.payload = { variable: \"<name from definition list>\", value: <value> }\n// Output: value message for the OPC UA server node (incl. datatype - without\n//         datatype node-red-contrib-opcua throws \"reading 'indexOf'\").\nconst req = msg.payload || {};\nconst definitions = flow.get(\"opcua_var_definitions\") || [];\nconst status = flow.get(\"opcua_var_status\") || {};\n\nconst def = definitions.find(d => d.name === req.variable && d.active);\nif (!def) {\n    node.warn(\"OPC UA write: unknown or inactive variable '\" + req.variable + \"'\");\n    return null;\n}\nif (!(status[def.name] && status[def.name].ready === true)) {\n    node.status({ fill: \"yellow\", shape: \"ring\", text: def.name + \" not ready - write blocked\" });\n    return null;\n}\n\nconst m = /^ns=(\\d+);([si])=(.+)$/.exec(def.nodeId);\n\nmsg.topic = def.nodeId;\nmsg.payload = {\n    messageType: \"Variable\",\n    namespace: m[1],\n    variableName: m[2] === \"i\" ? Number(m[3]) : m[3],\n    datatype: def.datatype,\n    variableValue: req.value\n};\nmsg.opcuaWrite = def.name;\n\nnode.status({ fill: \"green\", shape: \"dot\", text: def.name + \" = \" + req.value });\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 670,
+        "y": 400,
+        "wires": [
+            [
+                "de12a351cbcbd992"
+            ]
+        ]
+    },
+    {
+        "id": "78e7185d5f007205",
+        "type": "OpcUa-Client",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "endpoint": "1033c443e5586cbb",
+        "action": "read",
+        "deadbandtype": "a",
+        "deadbandvalue": 1,
+        "time": "1",
+        "timeUnit": "s",
+        "certificate": "n",
+        "localfile": "",
+        "localkeyfile": "",
+        "securitymode": "None",
+        "securitypolicy": "None",
+        "useTransport": false,
+        "maxChunkCount": 1,
+        "maxMessageSize": 8192,
+        "receiveBufferSize": 8192,
+        "sendBufferSize": 8192,
+        "setstatusandtime": false,
+        "keepsessionalive": false,
+        "name": "Readback OPC UA Variable",
+        "applicationName": "",
+        "applicationUri": "",
+        "x": 950,
+        "y": 200,
+        "wires": [
+            [
+                "12b7ca4db1815fc8"
+            ],
+            [
+                "b4f04cc11d63d880"
+            ],
+            []
+        ]
+    },
+    {
+        "id": "12b7ca4db1815fc8",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Evaluate readback",
+        "func": "// Output 1: result (debug)\n// Output 2: addVariable command to the OPC UA server\nconst HEALTH_FAIL_LIMIT = 3;          // consecutive health check errors before \"not ready\"\nconst BAD_NODE_ID_UNKNOWN = 0x80340000;\n\nconst v = msg.opcuaVar;\nif (!v || !msg.opcuaCheck) {\n    return null;                      // not one of our readback requests\n}\n\nconst status = flow.get(\"opcua_var_status\") || {};\nconst s = status[v.name] || (status[v.name] = {\n    ready: false, pending: false, retry: 0, addAttempts: 0, healthFails: 0, lastError: null\n});\n\n// Evaluate the structured OPC UA status code instead of searching texts.\nconst sc = msg.statusCode;\nconst scText = sc ? String(sc) : \"\";\nconst scValue = sc && typeof sc.value === \"number\" ? sc.value : null;\nconst isGood = scValue !== null ? (scValue >>> 30) === 0 : /^good/i.test(scText);\nconst isUnknown = scValue === BAD_NODE_ID_UNKNOWN || /BadNodeIdUnknown/i.test(scText);\n\ns.lastCheck = new Date().toISOString();\n\nlet result;\nlet addMsg = null;\n\nif (isGood) {\n    s.ready = true;\n    s.pending = false;\n    s.retry = 0;\n    s.addAttempts = 0;\n    s.healthFails = 0;\n    s.lastError = null;\n    result = \"verified\";\n} else if (isUnknown) {\n    s.ready = false;\n    s.lastError = \"BadNodeIdUnknown\";\n    if (msg.opcuaCheck === \"registration\") {\n        // Node really does not exist -> create it (once per check cycle).\n        s.pending = true;\n        s.pendingSince = Date.now();\n        s.addAttempts = (s.addAttempts || 0) + 1;\n        addMsg = {\n            topic: v.nodeId + \";datatype=\" + v.datatype,\n            payload: { opcuaCommand: \"addVariable\" },\n            opcuaVar: v,\n            opcuaCheck: \"add\"\n        };\n        result = \"missing - addVariable sent\";\n    } else {\n        // after_add: still not visible -> next cycle starts again with readback\n        // health:    node lost (e.g. server restarted) -> registration loop re-adds it\n        s.pending = false;\n        result = msg.opcuaCheck === \"after_add\" ? \"not visible after add\" : \"lost - will be re-added\";\n    }\n} else {\n    // Other errors (access denied, ...) -> never re-add, just retry later.\n    s.lastError = scText || \"no status code\";\n    s.pending = false;\n    if (msg.opcuaCheck === \"health\") {\n        s.healthFails = (s.healthFails || 0) + 1;\n        if (s.healthFails >= HEALTH_FAIL_LIMIT) {\n            s.ready = false;\n        }\n    } else {\n        s.ready = false;\n    }\n    result = \"read failed\";\n}\n\nflow.set(\"opcua_var_status\", status);\n\nconst definitions = flow.get(\"opcua_var_definitions\") || [];\nconst active = definitions.filter(d => d.active);\nconst readyCount = active.filter(d => status[d.name] && status[d.name].ready === true).length;\n\nnode.status({\n    fill: isGood ? \"green\" : (isUnknown ? \"yellow\" : \"red\"),\n    shape: isGood ? \"dot\" : \"ring\",\n    text: v.name + \": \" + result + \" (\" + readyCount + \"/\" + active.length + \")\"\n});\n\nmsg.payload = {\n    result: result,\n    check: msg.opcuaCheck,\n    variable: v.name,\n    nodeId: v.nodeId,\n    value: isGood ? msg.payload : undefined,\n    statusCode: scText,\n    state: s\n};\n\nreturn [msg, addMsg];",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1200,
+        "y": 200,
+        "wires": [
+            [
+                "53a583c63d10134c"
+            ],
+            [
+                "de12a351cbcbd992"
+            ]
+        ]
+    },
+    {
+        "id": "de12a351cbcbd992",
+        "type": "OpcUa-Server",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "port": "53880",
+        "name": "OPC UA Server",
+        "endpoint": "",
+        "usersFile": "/data/users.json",
+        "nodesetDir": "",
+        "autoAcceptUnknownCertificate": true,
+        "registerToDiscovery": false,
+        "constructDefaultAddressSpace": false,
+        "allowAnonymous": false,
+        "endpointNone": false,
+        "endpointSign": false,
+        "endpointSignEncrypt": true,
+        "endpointBasic128Rsa15": false,
+        "endpointBasic256": false,
+        "endpointBasic256Sha256": true,
+        "maxNodesPerBrowse": 0,
+        "maxNodesPerHistoryReadData": 0,
+        "maxNodesPerHistoryReadEvents": 0,
+        "maxNodesPerHistoryUpdateData": 0,
+        "maxNodesPerRead": 0,
+        "maxNodesPerWrite": 20,
+        "maxNodesPerMethodCall": 0,
+        "maxNodesPerRegisterNodes": 0,
+        "maxNodesPerNodeManagement": 0,
+        "maxMonitoredItemsPerCall": 0,
+        "maxNodesPerHistoryUpdateEvents": 0,
+        "maxNodesPerTranslateBrowsePathsToNodeIds": 0,
+        "maxConnectionsPerEndpoint": 20,
+        "maxMessageSize": "1048576",
+        "maxBufferSize": "65536",
+        "maxSessions": 20,
+        "x": 950,
+        "y": 400,
+        "wires": [
+            [
+                "a39ea6499d8e8e87"
+            ]
+        ]
+    },
+    {
+        "id": "a39ea6499d8e8e87",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Route server output",
+        "func": "// The server node passes every input message through to its output.\n// Output 1: all other server messages (client connects, value writes, ...)\n// Output 2: our addVariable message -> readback after a short delay\nif (msg.opcuaCheck === \"add\" && msg.opcuaVar) {\n    msg.opcuaCheck = \"after_add\";\n    msg.topic = msg.opcuaVar.nodeId;\n    msg.payload = \"\";\n    return [null, msg];\n}\nreturn [msg, null];",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1190,
+        "y": 400,
+        "wires": [
+            [
+                "8f6197de4d11e40e"
+            ],
+            [
+                "7c05f74e2fd46030"
+            ]
+        ]
+    },
+    {
+        "id": "7c05f74e2fd46030",
+        "type": "delay",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "wait 1s before readback",
+        "pauseType": "delay",
+        "timeout": "1",
+        "timeoutUnits": "seconds",
+        "rate": "1",
+        "nbRateUnits": "1",
+        "rateUnits": "second",
+        "randomFirst": "1",
+        "randomLast": "5",
+        "randomUnits": "seconds",
+        "drop": false,
+        "allowrate": false,
+        "outputs": 1,
+        "x": 1220,
+        "y": 300,
+        "wires": [
+            [
+                "78e7185d5f007205"
+            ]
+        ]
+    },
+    {
+        "id": "49dd265c91fc0805",
+        "type": "catch",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Server exceptions",
+        "scope": [
+            "de12a351cbcbd992"
+        ],
+        "uncaught": false,
+        "x": 960,
+        "y": 480,
+        "wires": [
+            [
+                "50e02cd8e53d820d"
+            ]
+        ]
+    },
+    {
+        "id": "50e02cd8e53d820d",
+        "type": "function",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Record server error",
+        "func": "// Exceptions thrown inside the OPC UA server node (e.g. addVariable failed,\n// wrong datatype on write) end up here instead of silently stopping the flow.\nconst errText = msg.error && msg.error.message ? msg.error.message : String(msg.error);\nconst v = msg.opcuaVar;\n\nif (v) {\n    const status = flow.get(\"opcua_var_status\") || {};\n    const s = status[v.name];\n    if (s) {\n        s.pending = false;\n        s.lastError = \"server error: \" + errText;\n        flow.set(\"opcua_var_status\", status);\n    }\n}\n\nnode.status({ fill: \"red\", shape: \"dot\", text: (v ? v.name + \": \" : \"\") + errText.substring(0, 60) });\n\nreturn {\n    payload: {\n        result: \"server error\",\n        variable: v ? v.name : null,\n        topic: msg.topic,\n        error: errText\n    }\n};",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1200,
+        "y": 480,
+        "wires": [
+            [
+                "53a583c63d10134c"
+            ]
+        ]
+    },
+    {
+        "id": "53a583c63d10134c",
+        "type": "debug",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Verification result",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1460,
+        "y": 200,
+        "wires": []
+    },
+    {
+        "id": "8f6197de4d11e40e",
+        "type": "debug",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "OPC UA Server output",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1460,
+        "y": 400,
+        "wires": []
+    },
+    {
+        "id": "b4f04cc11d63d880",
+        "type": "debug",
+        "z": "cc04026971c1fea7",
+        "g": "c39b6f800d721b67",
+        "name": "Readback client errors",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1220,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "2cf79f89bf07129a",
+        "type": "comment",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "User Management -> Users.json",
+        "info": "",
+        "x": 200,
+        "y": 620,
+        "wires": []
+    },
+    {
+        "id": "697de6f08c67b51f",
+        "type": "inject",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "users.json schreiben",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 160,
+        "y": 680,
+        "wires": [
+            [
+                "c5e5b6323e4871d4"
+            ]
+        ]
+    },
+    {
+        "id": "c5e5b6323e4871d4",
+        "type": "template",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "Benutzerliste",
+        "field": "payload",
+        "fieldType": "msg",
+        "format": "json",
+        "syntax": "plain",
+        "template": "[\n  {\n    \"username\": \"operator\",\n    \"password\": \"CHANGE_ME_1\",\n    \"roles\": \"Operator;AuthenticatedUser\"\n  },\n  {\n    \"username\": \"admin\",\n    \"password\": \"CHANGE_ME_2\",\n    \"roles\": \"Supervisor;ConfigureAdmin;SecurityAdmin;AuthenticatedUser\"\n  }\n]",
+        "output": "str",
+        "x": 360,
+        "y": 680,
+        "wires": [
+            [
+                "b9501becf2009e4c"
+            ]
+        ]
+    },
+    {
+        "id": "b9501becf2009e4c",
+        "type": "file",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "/data/users.json",
+        "filename": "/data/users.json",
+        "filenameType": "str",
+        "appendNewline": false,
+        "createDir": true,
+        "overwriteFile": "true",
+        "encoding": "utf8",
+        "x": 560,
+        "y": 680,
+        "wires": [
+            [
+                "00fca2f4e41baa2d"
+            ]
+        ]
+    },
+    {
+        "id": "00fca2f4e41baa2d",
+        "type": "debug",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "geschrieben",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 750,
+        "y": 680,
+        "wires": []
+    },
+    {
+        "id": "f16b3e65ac8f7c6b",
+        "type": "inject",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "users.json prüfen",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 150,
+        "y": 760,
+        "wires": [
+            [
+                "85e92d0fcb277fc6"
+            ]
+        ]
+    },
+    {
+        "id": "85e92d0fcb277fc6",
+        "type": "file in",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "/data/users.json lesen",
+        "filename": "/data/users.json",
+        "filenameType": "str",
+        "format": "utf8",
+        "chunk": false,
+        "sendError": false,
+        "encoding": "utf8",
+        "allProps": false,
+        "x": 380,
+        "y": 760,
+        "wires": [
+            [
+                "54ac3259b9c75168"
+            ]
+        ]
+    },
+    {
+        "id": "54ac3259b9c75168",
+        "type": "json",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "",
+        "property": "payload",
+        "action": "obj",
+        "pretty": false,
+        "x": 570,
+        "y": 760,
+        "wires": [
+            [
+                "b90d7fb01ad0007f"
+            ]
+        ]
+    },
+    {
+        "id": "b90d7fb01ad0007f",
+        "type": "debug",
+        "z": "cc04026971c1fea7",
+        "g": "dc83d06eb1b35cea",
+        "name": "Inhalt",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 730,
+        "y": 760,
+        "wires": []
+    },
+    {
+        "id": "1033c443e5586cbb",
+        "type": "OpcUa-Endpoint",
+        "name": "local OPC UA server",
+        "endpoint": "opc.tcp://127.0.0.1:53880",
+        "secpol": "Basic256Sha256",
+        "secmode": "SignAndEncrypt",
+        "none": false,
+        "login": true,
+        "usercert": false,
+        "usercertificate": "",
+        "userprivatekey": ""
+    },
+    {
+        "id": "75515f0850c77f53",
+        "type": "global-config",
+        "env": [],
+        "modules": {
+            "node-red-contrib-opcua": "0.2.354"
+        }
+    }
+]
